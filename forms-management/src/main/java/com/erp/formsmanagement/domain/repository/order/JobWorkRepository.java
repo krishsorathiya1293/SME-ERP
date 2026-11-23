@@ -72,6 +72,48 @@ public interface JobWorkRepository extends CoreRepository<JobWorkEntity, Long> {
 """)
   List<StockHold> findStockHeldByOrderItemId(@Param("orderItemId") Long orderItemId);
 
+  /**
+   * Kg taken out of a size's stock by the ordinary (not merged) chitthis of one order line. With
+   * the merged ones below, it is what a dispatch of that line no longer has to take.
+   */
+  @Query(
+"""
+    SELECT COALESCE(SUM(jw.stockKg), 0)
+    FROM JobWorkEntity jw
+    WHERE jw.orderItem.id = :orderItemId
+      AND jw.size.id = :sizeId
+      AND jw.stockKg IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM JobWorkOrderItemEntity a WHERE a.jobWork = jw)
+""")
+  Double sumStockKgOfLine(@Param("orderItemId") Long orderItemId, @Param("sizeId") Long sizeId);
+
+  /** A merged chitthi's stock and how much of its weight one line's share is. */
+  interface MergedShare {
+    Double getStockKg();
+
+    Double getQtyKg();
+
+    Double getShareKg();
+  }
+
+  @Query(
+"""
+    SELECT jw.stockKg AS stockKg, jw.qtyKg AS qtyKg, a.qtyKg AS shareKg
+    FROM JobWorkOrderItemEntity a JOIN a.jobWork jw
+    WHERE a.orderItem.id = :orderItemId
+      AND jw.size.id = :sizeId
+      AND jw.stockKg IS NOT NULL
+""")
+  List<MergedShare> findMergedSharesOfLine(
+      @Param("orderItemId") Long orderItemId, @Param("sizeId") Long sizeId);
+
+  /** Every order line a chitthi covers: its own line and, when merged, the lines it shares. */
+  @Query(
+"""
+    SELECT a.orderItem.id FROM JobWorkOrderItemEntity a WHERE a.jobWork.id = :jobWorkId
+""")
+  List<Long> findMergedLineIds(@Param("jobWorkId") Long jobWorkId);
+
   /** Marks those chitthis as holding nothing, once their stock has been put back. */
   @Modifying
   @Query(

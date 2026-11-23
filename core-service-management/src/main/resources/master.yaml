@@ -361,8 +361,9 @@ paths:
       description: >-
         Deletes an ADD, MINUS or SET entry as if it had never been typed. Nothing records the
         removal. The stock moves back by what the entry had changed, unless a later recount (SET)
-        already replaced it. Entries written by a job work (JW_OUT / JW_BACK) cannot be removed
-        here - edit or delete the job work instead.
+        already replaced it. Entries written by a job work (JW_OUT / JW_BACK) or a dispatch
+        (DISPATCH / DISP_BACK) cannot be removed here - edit or delete the job work or dispatch
+        instead.
       parameters:
         - name: id
           in: path
@@ -688,14 +689,18 @@ components:
       type: string
       description: >-
         What a history row is. ADD / MINUS / SET are typed in by hand. JW_OUT is stock sent to a
-        job work and JW_BACK is stock put back when a job work is edited down or deleted; the
-        system writes those two, and their kg and petis are stored as positive figures.
+        job work and JW_BACK is stock put back when a job work is edited down or deleted.
+        DISPATCH is stock that left with a dispatch (only what job work on the order line had not
+        already taken) and DISP_BACK is stock put back when a dispatch is edited down or deleted.
+        The system writes those four, and their kg and petis are stored as positive figures.
       enum:
         - ADD
         - MINUS
         - SET
         - JW_OUT
         - JW_BACK
+        - DISPATCH
+        - DISP_BACK
     NewStockEntry:
       required:
         - sizeId

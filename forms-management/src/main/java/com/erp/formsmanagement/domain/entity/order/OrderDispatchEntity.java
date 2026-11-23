@@ -35,6 +35,13 @@ public class OrderDispatchEntity extends AuditInfo {
   private LocalDate dispatchDate;
   private Double dispatchPcs;
 
+  /**
+   * Kg this dispatch has taken out of its size's stock. NULL = it does not draw from stock at all
+   * (dated before stock was entered, or the size had no stock); 0 = it draws, but job work on the
+   * line had already taken those goods out.
+   */
+  private Double stockKg;
+
   @Override
   public boolean equals(Object o) {
     if (this == o) return true;

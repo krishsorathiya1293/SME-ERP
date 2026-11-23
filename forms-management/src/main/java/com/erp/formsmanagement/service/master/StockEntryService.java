@@ -12,19 +12,27 @@ import com.erp.formsmanagement.domain.entity.master.StockEntryEntity;
 import com.erp.formsmanagement.domain.entity.master.StockStatus;
 import com.erp.formsmanagement.domain.entity.order.ElementType;
 import com.erp.formsmanagement.domain.entity.order.JobWorkEntity;
+import com.erp.formsmanagement.domain.entity.order.OrderDispatchEntity;
+import com.erp.formsmanagement.domain.entity.order.OrderItemEntity;
 import com.erp.formsmanagement.domain.repository.inventory.ItemBlueprintDataRepository;
 import com.erp.formsmanagement.domain.repository.master.ItemRepository;
 import com.erp.formsmanagement.domain.repository.master.StockEntryRepository;
 import com.erp.formsmanagement.domain.repository.order.JobWorkRepository;
+import com.erp.formsmanagement.domain.repository.order.OrderDispatchRepository;
+import com.erp.formsmanagement.domain.repository.order.OrderItemRepository;
 import com.erp.formsmanagement.mapper.master.ItemMapper;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -49,6 +57,13 @@ import org.springframework.web.server.ResponseStatusException;
  * is refused when the size has less than that. Editing the chitthi moves the difference, deleting
  * it puts the kg back (JW_BACK). A size with no stock row at all is not tracked: nothing is checked
  * and nothing is taken.
+ *
+ * <p>By dispatch: pieces sent to the customer leave the same stock as kg (pcs x weight per pc),
+ * and a dispatch is refused when the size has less. Only the part a job work on the same order
+ * line has not already taken out counts: 1000 pcs sent to the plater and 1200 dispatched takes
+ * 200 more, never the whole 1200 again. What each dispatch took is kept on it (DISPATCH out,
+ * DISP_BACK in). A dispatch dated before stock was entered (10 Nov 2026), or before its size's
+ * last recount, was already outside the stock that was counted and takes nothing.
  */
 @Service
 @Transactional
@@ -64,20 +79,34 @@ public class StockEntryService {
   private static final String SET = "SET";
   private static final String JW_OUT = "JW_OUT";
   private static final String JW_BACK = "JW_BACK";
+  private static final String DISPATCH = "DISPATCH";
+  private static final String DISP_BACK = "DISP_BACK";
+
+  /** Stock was first entered on this day; a dispatch dated before it never left counted stock. */
+  public static final LocalDate DISPATCH_STOCK_FROM = LocalDate.of(2026, 11, 10);
 
   private final ItemRepository items;
   private final StockEntryRepository entries;
   private final ItemBlueprintDataRepository sizes;
   private final ItemMapper itemMapper;
   private final JobWorkRepository jobWorks;
+  private final OrderDispatchRepository dispatches;
+  private final OrderItemRepository orderItems;
+  private final JdbcTemplate jdbc;
 
   public StockEntryService(
       ItemRepository items,
       StockEntryRepository entries,
       ItemBlueprintDataRepository sizes,
       ItemMapper itemMapper,
-      JobWorkRepository jobWorks) {
+      JobWorkRepository jobWorks,
+      OrderDispatchRepository dispatches,
+      OrderItemRepository orderItems,
+      JdbcTemplate jdbc) {
+    this.jdbc = jdbc;
     this.jobWorks = jobWorks;
+    this.dispatches = dispatches;
+    this.orderItems = orderItems;
     this.items = items;
     this.entries = entries;
     this.sizes = sizes;
@@ -232,6 +261,9 @@ public class StockEntryService {
     String type = entry.getEntryType();
     if (JW_OUT.equals(type) || JW_BACK.equals(type)) {
       throw bad("This entry belongs to a job work. Edit or delete the job work instead.");
+    }
+    if (DISPATCH.equals(type) || DISP_BACK.equals(type)) {
+      throw bad("This entry belongs to a dispatch. Edit or delete the dispatch instead.");
     }
 
     Long sizeId = entry.getItem().getSize() == null ? null : entry.getItem().getSize().getId();
@@ -417,6 +449,22 @@ public class StockEntryService {
    */
   public void orderLineDeleted(Long orderItemId) {
     if (orderItemId == null) return;
+    // The line's dispatches go with it too (FK cascade); whatever they took comes back first.
+    double dispatched = orZero(dispatches.sumStockKgByOrderItemId(orderItemId));
+    if (dispatched > EPS) {
+      Long sizeId =
+          orderItems
+              .findById(orderItemId)
+              .map(OrderItemEntity::getItemSize)
+              .map(ItemBlueprintDataEntity::getId)
+              .orElse(null);
+      ItemEntity item = sizeId == null ? null : locked(sizeId).orElse(null);
+      if (item != null) {
+        move(item, dispatched, 0);
+        record(
+            item, DISP_BACK, dispatched, 0, null, "Dispatches deleted with their order line", null);
+      }
+    }
     List<JobWorkRepository.StockHold> holds = jobWorks.findStockHeldByOrderItemId(orderItemId);
     if (holds.isEmpty()) return;
     for (JobWorkRepository.StockHold hold : holds) {
@@ -436,6 +484,192 @@ public class StockEntryService {
     // In the same transaction as the put-back, so a chitthi that somehow outlives the line can
     // never hand the same kg back a second time.
     jobWorks.clearStockHeldByOrderItemId(orderItemId);
+  }
+
+  // ── By dispatch ───────────────────────────────────────────────────────────
+
+  /**
+   * A dispatch about to be saved for the first time: decides whether it draws from stock at all.
+   * It does when its size has stock and it is dated on or after both 10 Nov 2026 and the size's
+   * last recount; it is then marked with 0 kg, and {@link #settleDispatches} takes what it owes.
+   */
+  public void dispatchCreated(OrderDispatchEntity d, OrderItemEntity line) {
+    d.setStockKg(null);
+    Long sizeId = line == null || line.getItemSize() == null ? null : line.getItemSize().getId();
+    if (sizeId == null) return;
+    ItemEntity item = items.findFirstBySize_IdOrderByIdAsc(sizeId).orElse(null);
+    if (item == null) return; // no stock row for this size: not tracked
+    LocalDate date = d.getDispatchDate() == null ? LocalDate.now(IST) : d.getDispatchDate();
+    if (drawsFromStock(item, date, null)) d.setStockKg(0d);
+  }
+
+  /**
+   * One time: the dispatches already entered since stock was first entered (10 Nov 2026) take
+   * their pieces out of stock, as if dispatch had always done so. Each is checked the same way a
+   * new one is (its size has stock, it is not before the size's last recount), and job work on the
+   * line is allowed for. Goods that have already left are never refused, so a size that comes out
+   * short goes to zero. The movement is dated today, as the stock it lands on is today's.
+   *
+   * @return the order lines settled, or -1 if this has already been run
+   */
+  public int backfillDispatches() {
+    int fresh =
+        jdbc.update(
+            "INSERT INTO sme_erp.data_fix_run (name) VALUES (?) ON CONFLICT (name) DO NOTHING",
+            "dispatch_stock_from_2026_11_10");
+    if (fresh == 0) return -1;
+    List<Long> lines = new ArrayList<>();
+    for (OrderDispatchEntity d : dispatches.findUntrackedSince(DISPATCH_STOCK_FROM)) {
+      OrderItemEntity line = d.getOrderItem();
+      if (line == null || line.getItemSize() == null) continue;
+      ItemEntity item = items.findFirstBySize_IdOrderByIdAsc(line.getItemSize().getId()).orElse(null);
+      if (item == null) continue;
+      if (drawsFromStock(item, d.getDispatchDate(), d.getCreatedAt())) {
+        d.setStockKg(0d);
+        lines.add(line.getId());
+      }
+    }
+    dispatches.flush();
+    settleDispatches(lines, false, LocalDate.now(IST));
+    return new LinkedHashSet<>(lines).size();
+  }
+
+  /** A dispatch about to be deleted: whatever it took out of stock goes back in. */
+  public void dispatchDeleted(OrderDispatchEntity d) {
+    double held = orZero(d.getStockKg());
+    d.setStockKg(null);
+    OrderItemEntity line = d.getOrderItem();
+    if (held <= EPS || line == null || line.getItemSize() == null) return;
+    ItemEntity item = locked(line.getItemSize().getId()).orElse(null);
+    if (item == null) return;
+    move(item, held, 0);
+    record(item, DISP_BACK, held, 0, null, "Dispatch deleted" + order(line), null);
+  }
+
+  /**
+   * Brings what the dispatches of these order lines hold out of stock in line with what they owe,
+   * moving only the difference. Call it once the dispatch or job work change has been flushed.
+   *
+   * <p>{@code strict}: a dispatch being saved, refused when the size has less than the extra it
+   * needs. Otherwise (a job work changed under a dispatch, the backfill) the goods have already
+   * physically left, so the stock is taken down to zero rather than refused.
+   *
+   * <p>{@code date} is the history date of the movement; null = the dispatch's own date when
+   * taking out, today when giving back.
+   */
+  public void settleDispatches(Collection<Long> orderItemIds, boolean strict, LocalDate date) {
+    if (orderItemIds == null) return;
+    for (Long id : new LinkedHashSet<>(orderItemIds)) {
+      if (id != null) settleLine(id, strict, date);
+    }
+  }
+
+  private void settleLine(Long orderItemId, boolean strict, LocalDate date) {
+    OrderItemEntity line = orderItems.findById(orderItemId).orElse(null);
+    if (line == null || line.getItemSize() == null) return;
+    Long sizeId = line.getItemSize().getId();
+    List<OrderDispatchEntity> rows = dispatches.findInOrderByOrderItemId(orderItemId);
+    if (rows.stream().allMatch(r -> r.getStockKg() == null)) return; // nothing here draws
+    ItemEntity item = locked(sizeId).orElse(null);
+    if (item == null) return;
+    double wpc = weightPerPc(item, null);
+    if (wpc <= 0) return; // pieces cannot be turned into kg for this size
+
+    double all = 0;
+    double untracked = 0;
+    double held = 0;
+    for (OrderDispatchEntity r : rows) {
+      double kg = Math.max(0, orZero(r.getDispatchPcs())) * wpc;
+      all += kg;
+      if (r.getStockKg() == null) untracked += kg;
+      else held += r.getStockKg();
+    }
+    double covered = coveredByJobWork(orderItemId, sizeId);
+    // Dispatches that do not draw are the older ones, so job work is counted against them first.
+    double owed = Math.max(0, all - covered) - Math.max(0, untracked - covered);
+    double more = owed - held;
+    if (Math.abs(more) < EPS) return;
+
+    if (more > 0) {
+      double have = orZero(item.getItemKg());
+      if (strict && more > have + EPS) {
+        throw bad(
+            "Not enough stock. Only "
+                + kg(have)
+                + " kg ("
+                + whole(item.getTotalPc())
+                + " pcs) in stock, cannot dispatch "
+                + kg(more)
+                + " kg ("
+                + whole(pcs(more, wpc))
+                + " pcs) more.");
+      }
+      // The latest dispatch that draws carries the extra.
+      OrderDispatchEntity last = null;
+      for (OrderDispatchEntity r : rows) if (r.getStockKg() != null) last = r;
+      last.setStockKg(orZero(last.getStockKg()) + more);
+      move(item, -more, 0);
+      LocalDate on = date != null ? date : last.getDispatchDate();
+      record(item, DISPATCH, more, 0, null, "Dispatched" + order(line), on);
+    } else {
+      double back = -more;
+      double left = back;
+      for (int i = rows.size() - 1; i >= 0 && left > EPS; i--) {
+        OrderDispatchEntity r = rows.get(i);
+        if (r.getStockKg() == null || r.getStockKg() <= 0) continue;
+        double take = Math.min(r.getStockKg(), left);
+        r.setStockKg(tidy(r.getStockKg() - take));
+        left -= take;
+      }
+      move(item, back, 0);
+      record(item, DISP_BACK, back, 0, null, "Dispatch changed" + order(line), date);
+    }
+    dispatches.saveAll(rows);
+  }
+
+  /**
+   * Whether a dispatch on {@code date} came out of the stock that was counted: on or after 10 Nov
+   * 2026, and after the size's last recount (or its first entry, if never recounted). On the day
+   * of that entry, a dispatch typed after it counts; {@code createdAt} null means "being typed now".
+   */
+  public boolean drawsFromStock(ItemEntity item, LocalDate date, LocalDateTime createdAt) {
+    if (date == null || date.isBefore(DISPATCH_STOCK_FROM)) return false;
+    StockEntryEntity base =
+        entries
+            .findFirstByItem_IdAndEntryTypeOrderByEntryDateDescIdDesc(item.getId(), SET)
+            .or(() -> entries.findFirstByItem_IdOrderByEntryDateAscIdAsc(item.getId()))
+            .orElse(null);
+    if (base == null || base.getEntryDate() == null) return true;
+    if (date.isAfter(base.getEntryDate())) return true;
+    if (date.isBefore(base.getEntryDate())) return false;
+    return createdAt == null
+        || base.getCreatedAt() == null
+        || createdAt.isAfter(base.getCreatedAt());
+  }
+
+  /** Kg the chitthis of this line have already taken out of the size's stock. */
+  private double coveredByJobWork(Long orderItemId, Long sizeId) {
+    double kg = orZero(jobWorks.sumStockKgOfLine(orderItemId, sizeId));
+    for (JobWorkRepository.MergedShare s : jobWorks.findMergedSharesOfLine(orderItemId, sizeId)) {
+      double stock = orZero(s.getStockKg());
+      double whole = orZero(s.getQtyKg());
+      double share = orZero(s.getShareKg());
+      kg += whole > 0 ? stock * Math.min(1, share / whole) : 0;
+    }
+    return kg;
+  }
+
+  private static String order(OrderItemEntity line) {
+    if (line == null || line.getOrder() == null) return "";
+    String party =
+        line.getOrder().getParty() == null ? null : line.getOrder().getParty().getName();
+    return ", order "
+        + line.getOrder().getId()
+        + (party == null || party.isBlank() ? "" : " (" + party.trim() + ")");
+  }
+
+  private static double orZero(Double v) {
+    return v == null ? 0 : v;
   }
 
   private void putBack(JobWorkEntity jw, Long sizeId, String note) {
@@ -466,7 +700,7 @@ public class StockEntryService {
     items.save(item);
   }
 
-  /** Writes a job work's movement into the size's history; magnitudes are kept positive. */
+  /** Writes a job work's or dispatch's movement into the history; magnitudes kept positive. */
   private void record(
       ItemEntity item,
       String type,

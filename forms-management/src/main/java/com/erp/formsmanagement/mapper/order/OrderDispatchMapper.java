@@ -15,9 +15,11 @@ public interface OrderDispatchMapper
 
   @Mapping(target = "id", ignore = true)
   @Mapping(target = "orderItem", ignore = true)
+  @Mapping(target = "stockKg", ignore = true)
   OrderDispatchEntity toEntity(NewOrderDispatch newOrderDispatch);
 
   @Mapping(target = "orderItem", ignore = true)
+  @Mapping(target = "stockKg", ignore = true)
   void updateEntity(@MappingTarget OrderDispatchEntity entity, NewOrderDispatch newOrderDispatch);
 
   OrderDispatch toDomain(OrderDispatchEntity entity);

@@ -37,10 +37,12 @@ import java.time.LocalDateTime;
 import java.time.Year;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -124,14 +126,46 @@ public class JobWorkServiceImpl
   @Override
   @Transactional
   public CreateResult<JobWork> save(Long orderItemId, NewJobWork request) {
-    return super.save(orderItemId, request);
+    CreateResult<JobWork> result = super.save(orderItemId, request);
+    settleDispatchesOf(linesOf(orderItemId, request), Set.of());
+    return result;
   }
 
   /** Transactional for the same reason as {@link #save}: the edit and its stock change are one. */
   @Override
   @Transactional
   public JobWork update(Long orderItemId, Long id, NewJobWork request) {
-    return super.update(orderItemId, id, request);
+    // Lines it covered before the edit too: one dropped from a merge is no longer covered by it.
+    Set<Long> before = new LinkedHashSet<>(jobWorkRepository.findMergedLineIds(id));
+    jobWorkRepository
+        .findById(id)
+        .map(JobWorkEntity::getOrderItem)
+        .ifPresent(line -> before.add(line.getId()));
+    JobWork result = super.update(orderItemId, id, request);
+    settleDispatchesOf(linesOf(orderItemId, request), before);
+    return result;
+  }
+
+  /** The order lines a job work request covers: its own line and any merged with it. */
+  private static Set<Long> linesOf(Long orderItemId, NewJobWork request) {
+    Set<Long> lines = new LinkedHashSet<>();
+    if (orderItemId != null) lines.add(orderItemId);
+    if (request != null && request.getMergedOrderItemIds() != null) {
+      request.getMergedOrderItemIds().stream().filter(Objects::nonNull).forEach(lines::add);
+    }
+    return lines;
+  }
+
+  /**
+   * A dispatch only takes what job work on its line has not already taken out of stock, so once a
+   * job work's stock changes, the dispatches of the lines it covers settle up by the difference.
+   */
+  private void settleDispatchesOf(Set<Long> lines, Set<Long> more) {
+    Set<Long> all = new LinkedHashSet<>(lines);
+    all.addAll(more);
+    if (all.isEmpty()) return;
+    jobWorkRepository.flush();
+    stockEntryService.settleDispatches(all, false, null);
   }
 
   @Override
@@ -188,6 +222,7 @@ public class JobWorkServiceImpl
     }
     jobWorkRepository.deleteById(id);
     jobWorkRepository.flush();
+    settleDispatchesOf(covered.keySet(), Set.of());
     covered.values().forEach(clientOrderFulfillmentService::syncByOrderItem);
   }
 
