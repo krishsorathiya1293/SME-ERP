@@ -46,15 +46,49 @@ public final class StaffDayCalculator {
       Double perHourSalary,
       LocalDate joiningDate,
       LocalDate balanceFrom,
-      DayOfWeek weeklyOff) {
+      DayOfWeek weeklyOff,
+      List<RateStep> steps) {
 
+    /** No salary history: one rate for every day (attendance-only views pass no rate at all). */
+    public Rates(
+        StaffDepartmentEntity department,
+        Double perHourSalary,
+        LocalDate joiningDate,
+        LocalDate balanceFrom,
+        DayOfWeek weeklyOff) {
+      this(department, perHourSalary, joiningDate, balanceFrom, weeklyOff, List.of());
+    }
+
+    /** The worker has, or has had, a salary - so a period can be paid. */
     public boolean salarySet() {
-      return perHourSalary != null && perHourSalary > 0;
+      if (perHourSalary != null && perHourSalary > 0) return true;
+      return steps != null && steps.stream().anyMatch(s -> s.perHour() > 0);
     }
 
+    /** The rate in force today. */
     public double perHour() {
-      return salarySet() ? perHourSalary : 0;
+      return perHourSalary != null && perHourSalary > 0 ? perHourSalary : 0;
     }
+
+    /** The salary in force on {@code date}: the latest one that had started by then. */
+    public RateStep stepOn(LocalDate date) {
+      if (steps == null || steps.isEmpty()) return new RateStep(null, perHour(), null);
+      RateStep found = RateStep.NONE;
+      for (RateStep s : steps) {
+        if (s.from().isAfter(date)) break;
+        found = s;
+      }
+      return found;
+    }
+
+    public double perHourOn(LocalDate date) {
+      return stepOn(date).perHour();
+    }
+  }
+
+  /** One entry of a worker's salary history, oldest first in {@link Rates#steps()}. */
+  public record RateStep(LocalDate from, double perHour, Double perDay) {
+    static final RateStep NONE = new RateStep(null, 0, null);
   }
 
   /**
@@ -132,7 +166,9 @@ public final class StaffDayCalculator {
         .excessBreakMinutes(Math.max(0, breakMinutes - deptBreak))
         .workedMinutes(worked);
 
-    if (rates.salarySet()) day.payable(round2(worked * rates.perHour() / 60.0));
+    // Paid at the salary in force on this day, so a raise never re-prices earlier days.
+    double perHour = rates.perHourOn(date);
+    if (perHour > 0) day.payable(round2(worked * perHour / 60.0));
     String label = Boolean.TRUE.equals(day.getLate()) ? "Present (Late Commer)" : "Present";
 
     if (rates.balanceFrom() != null && date.isBefore(rates.balanceFrom())) {

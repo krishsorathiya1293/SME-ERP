@@ -18,15 +18,20 @@ import com.erp.api.attendancemanagement.model.StaffProfile;
 import com.erp.api.attendancemanagement.model.StaffProfileInput;
 import com.erp.api.attendancemanagement.model.StaffSettings;
 import com.erp.api.attendancemanagement.model.StaffSummary;
+import com.erp.api.attendancemanagement.model.SalaryRateHistory;
+import com.erp.api.attendancemanagement.model.SalaryRateInput;
 import com.erp.api.attendancemanagement.model.Upad;
 import com.erp.api.attendancemanagement.model.UpadInput;
 import com.erp.formsmanagement.service.attendance.StaffService;
+import com.erp.usermanagement.security.roles.Admin;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
 
+// Staff pay is for the company's own Admin logins only, never a customer (Client) login.
+@Admin
 @RestController
 public class StaffController implements StaffAttendanceManagementApi {
 
@@ -149,6 +154,22 @@ public class StaffController implements StaffAttendanceManagementApi {
   @Override
   public ResponseEntity<Void> deleteSalaryPayment(Long id) {
     service.deletePayment(id);
+    return ResponseEntity.noContent().build();
+  }
+
+  @Override
+  public ResponseEntity<SalaryRateHistory> getSalaryRates(String empCode) {
+    return ResponseEntity.ok(service.salaryRates(empCode));
+  }
+
+  @Override
+  public ResponseEntity<SalaryRateHistory> createSalaryRate(String empCode, SalaryRateInput input) {
+    return ResponseEntity.ok(service.createSalaryRate(empCode, input));
+  }
+
+  @Override
+  public ResponseEntity<Void> deleteSalaryRate(Long id) {
+    service.deleteSalaryRate(id);
     return ResponseEntity.noContent().build();
   }
 

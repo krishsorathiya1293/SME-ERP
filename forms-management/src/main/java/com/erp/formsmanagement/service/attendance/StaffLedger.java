@@ -6,7 +6,9 @@ import com.erp.formsmanagement.domain.entity.attendance.AttendanceAdjustmentEnti
 import com.erp.formsmanagement.domain.entity.attendance.AttendanceEmployeeEntity;
 import com.erp.formsmanagement.domain.entity.attendance.StaffBonusJamaEntity;
 import com.erp.formsmanagement.domain.entity.attendance.StaffSalaryPaymentEntity;
+import com.erp.formsmanagement.domain.entity.attendance.StaffSalaryRateEntity;
 import com.erp.formsmanagement.domain.entity.attendance.StaffUpadEntity;
+import com.erp.formsmanagement.service.attendance.StaffDayCalculator.RateStep;
 import com.erp.formsmanagement.service.attendance.StaffDayCalculator.Rates;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
@@ -50,7 +52,8 @@ final class StaffLedger {
       Map<LocalDate, AttendanceAdjustmentEntity> adjustments,
       List<StaffSalaryPaymentEntity> payments,
       List<StaffUpadEntity> upads,
-      List<StaffBonusJamaEntity> bonusJama) {
+      List<StaffBonusJamaEntity> bonusJama,
+      List<StaffSalaryRateEntity> salaryRates) {
     this.employee = employee;
     this.today = today;
     this.punchesByDay = punchesByDay == null ? Map.of() : punchesByDay;
@@ -58,13 +61,42 @@ final class StaffLedger {
     this.payments = payments == null ? List.of() : payments;
     this.upads = upads == null ? List.of() : upads;
     this.bonusJama = bonusJama == null ? List.of() : bonusJama;
+    List<RateStep> steps = steps(employee, salaryRates);
     this.rates =
         new Rates(
             employee.getStaffDepartment(),
-            employee.getPerHourSalary(),
+            current(steps, today).perHour(),
             employee.getJoiningDate(),
             employee.getBalanceFrom(),
-            weeklyOff);
+            weeklyOff,
+            steps);
+  }
+
+  /**
+   * The worker's salary history, oldest first. A worker whose salary sits only on the profile
+   * (none recorded yet) is treated as having had that salary all along.
+   */
+  static List<RateStep> steps(AttendanceEmployeeEntity e, List<StaffSalaryRateEntity> rows) {
+    List<RateStep> out = new ArrayList<>();
+    if (rows != null) {
+      rows.stream()
+          .filter(r -> !r.isDeleted())
+          .sorted(java.util.Comparator.comparing(StaffSalaryRateEntity::getEffectiveFrom))
+          .forEach(r -> out.add(new RateStep(r.getEffectiveFrom(), r.getPerHourSalary(), r.getPerDaySalary())));
+    }
+    if (out.isEmpty() && e.isSalarySet()) {
+      out.add(new RateStep(StaffSalaryRateEntity.OPENING, e.getPerHourSalary(), e.getPerDaySalary()));
+    }
+    return out;
+  }
+
+  static RateStep current(List<RateStep> steps, LocalDate date) {
+    RateStep found = RateStep.NONE;
+    for (RateStep s : steps) {
+      if (s.from().isAfter(date)) break;
+      found = s;
+    }
+    return found;
   }
 
   StaffDay day(LocalDate date) {

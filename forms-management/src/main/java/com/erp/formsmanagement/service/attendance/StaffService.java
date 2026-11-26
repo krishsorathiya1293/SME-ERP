@@ -13,6 +13,9 @@ import com.erp.api.attendancemanagement.model.PaymentMode;
 import com.erp.api.attendancemanagement.model.RecentTransaction;
 import com.erp.api.attendancemanagement.model.SalaryPayment;
 import com.erp.api.attendancemanagement.model.SalaryPaymentInput;
+import com.erp.api.attendancemanagement.model.SalaryRate;
+import com.erp.api.attendancemanagement.model.SalaryRateHistory;
+import com.erp.api.attendancemanagement.model.SalaryRateInput;
 import com.erp.api.attendancemanagement.model.SalaryStatement;
 import com.erp.api.attendancemanagement.model.StaffBrief;
 import com.erp.api.attendancemanagement.model.StaffDashboard;
@@ -35,6 +38,7 @@ import com.erp.formsmanagement.domain.entity.attendance.AttendancePunchEntity;
 import com.erp.formsmanagement.domain.entity.attendance.StaffBonusJamaEntity;
 import com.erp.formsmanagement.domain.entity.attendance.StaffDepartmentEntity;
 import com.erp.formsmanagement.domain.entity.attendance.StaffSalaryPaymentEntity;
+import com.erp.formsmanagement.domain.entity.attendance.StaffSalaryRateEntity;
 import com.erp.formsmanagement.domain.entity.attendance.StaffSettingEntity;
 import com.erp.formsmanagement.domain.entity.attendance.StaffUpadEntity;
 import com.erp.formsmanagement.domain.entity.attendance.WorkDay;
@@ -44,6 +48,8 @@ import com.erp.formsmanagement.domain.repository.attendance.AttendancePunchRepos
 import com.erp.formsmanagement.domain.repository.attendance.StaffBonusJamaRepository;
 import com.erp.formsmanagement.domain.repository.attendance.StaffDepartmentRepository;
 import com.erp.formsmanagement.domain.repository.attendance.StaffSalaryPaymentRepository;
+import com.erp.formsmanagement.domain.repository.attendance.StaffSalaryRateRepository;
+import com.erp.formsmanagement.service.attendance.StaffDayCalculator.RateStep;
 import com.erp.formsmanagement.domain.repository.attendance.StaffSettingRepository;
 import com.erp.formsmanagement.domain.repository.attendance.StaffUpadRepository;
 import java.time.DayOfWeek;
@@ -66,6 +72,8 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -91,6 +99,7 @@ public class StaffService {
   private final StaffSalaryPaymentRepository payments;
   private final StaffSettingRepository settings;
   private final StaffBonusJamaRepository bonusJama;
+  private final StaffSalaryRateRepository salaryRates;
 
   public StaffService(
       AttendanceEmployeeRepository employees,
@@ -100,7 +109,8 @@ public class StaffService {
       StaffUpadRepository upads,
       StaffSalaryPaymentRepository payments,
       StaffSettingRepository settings,
-      StaffBonusJamaRepository bonusJama) {
+      StaffBonusJamaRepository bonusJama,
+      StaffSalaryRateRepository salaryRates) {
     this.employees = employees;
     this.departments = departments;
     this.punches = punches;
@@ -109,6 +119,7 @@ public class StaffService {
     this.payments = payments;
     this.settings = settings;
     this.bonusJama = bonusJama;
+    this.salaryRates = salaryRates;
   }
 
   // ================================================================== settings
@@ -263,11 +274,11 @@ public class StaffService {
                       e.getStaffDepartment() == null ? null : e.getStaffDepartment().getName())
                   .photoThumb(e.getPhotoThumb())
                   .active(e.isActive())
-                  .perHourSalary(e.getPerHourSalary())
+                  .perHourSalary(l.rates.perHour() > 0 ? l.rates.perHour() : null)
                   .payMode(payMode(e))
                   .balance(l.balanceNow())
                   .pendingLoan(l.pendingLoanNow())
-                  .salarySet(e.isSalarySet())
+                  .salarySet(l.rates.salarySet())
                   .lastPunchTime(last == null ? null : last.toString())
                   .todayStatus(l.day(today).getStatus());
             })
@@ -357,14 +368,230 @@ public class StaffService {
     e.setReference(trim(in.getReference()));
     e.setJoiningDate(in.getJoiningDate());
     e.setStaffDepartment(in.getDepartmentId() == null ? null : department(in.getDepartmentId()));
-    e.setPerDaySalary(in.getPerDaySalary());
-    e.setPerHourSalary(in.getPerHourSalary());
+    applySalary(e, in);
     e.setPayMode(in.getPayMode() == null ? PayMode.WEEKLY.name() : in.getPayMode().name());
     e.setOpeningBalance(in.getOpeningBalance() == null ? 0 : in.getOpeningBalance());
     e.setOpeningLoan(in.getOpeningLoan() == null ? 0 : in.getOpeningLoan());
     LocalDate from = in.getBalanceFrom();
     if (from == null && e.getBalanceFrom() == null && e.isSalarySet()) from = WorkDay.today();
     if (from != null) e.setBalanceFrom(from);
+  }
+
+  // ============================================================ salary history
+
+  /**
+   * Salary on the Add / Edit form. The first salary a worker gets becomes their opening rate.
+   * After that the form can't change it: a salary changes only through {@link
+   * #createSalaryRate}, from a chosen date, so earlier days keep the salary they were worked at.
+   */
+  private void applySalary(AttendanceEmployeeEntity e, StaffProfileInput in) {
+    List<StaffSalaryRateEntity> history = history(e);
+    Double hour = in.getPerHourSalary();
+    if (history.isEmpty()) {
+      if (hour != null && hour > 0) {
+        StaffSalaryRateEntity opening = new StaffSalaryRateEntity();
+        opening.setEmpCode(e.getEmpCode());
+        opening.setEffectiveFrom(StaffSalaryRateEntity.OPENING);
+        opening.setPerHourSalary(hour);
+        opening.setPerDaySalary(in.getPerDaySalary());
+        opening.setReason("Opening salary");
+        opening.setCreatedBy(currentUser());
+        salaryRates.save(opening);
+      }
+      e.setPerDaySalary(in.getPerDaySalary());
+      e.setPerHourSalary(hour);
+      return;
+    }
+    RateStep now = StaffLedger.current(StaffLedger.steps(e, history), WorkDay.today());
+    if (hour != null && Math.abs(hour - now.perHour()) > 0.005) {
+      throw bad(
+          "Salary can't be edited here. Open the worker's profile, choose Change Salary and pick"
+              + " the date the new salary starts from");
+    }
+  }
+
+  /** The worker's live salary rows, oldest first; a salary that only sits on the profile is recorded. */
+  private List<StaffSalaryRateEntity> history(AttendanceEmployeeEntity e) {
+    if (e.getEmpCode() == null) return new ArrayList<>();
+    List<StaffSalaryRateEntity> rows =
+        new ArrayList<>(salaryRates.findByEmpCodeAndDeletedFalseOrderByEffectiveFromAsc(e.getEmpCode()));
+    if (rows.isEmpty() && e.isSalarySet()) {
+      StaffSalaryRateEntity opening = new StaffSalaryRateEntity();
+      opening.setEmpCode(e.getEmpCode());
+      opening.setEffectiveFrom(StaffSalaryRateEntity.OPENING);
+      opening.setPerHourSalary(e.getPerHourSalary());
+      opening.setPerDaySalary(e.getPerDaySalary());
+      opening.setReason("Opening salary");
+      opening.setCreatedBy("system");
+      rows.add(salaryRates.save(opening));
+    }
+    return rows;
+  }
+
+  private LocalDate lastPaidTo(String empCode) {
+    return payments.findByEmpCodeIn(List.of(empCode)).stream()
+        .map(StaffSalaryPaymentEntity::getPeriodTo)
+        .max(LocalDate::compareTo)
+        .orElse(null);
+  }
+
+  @Transactional(readOnly = true)
+  public SalaryRateHistory salaryRates(String empCode) {
+    AttendanceEmployeeEntity e = employee(empCode);
+    return toHistory(e, salaryRates.findByEmpCodeAndDeletedFalseOrderByEffectiveFromAsc(empCode));
+  }
+
+  /**
+   * A new salary from a chosen date. Refused for any date in or before a paid period, so what was
+   * paid can never be re-priced; and only ever added after the latest change, never in between.
+   */
+  public SalaryRateHistory createSalaryRate(String empCode, SalaryRateInput in) {
+    AttendanceEmployeeEntity e = employee(empCode);
+    LocalDate from = in.getEffectiveFrom();
+    Double hour = in.getPerHourSalary();
+    Double perDay = in.getPerDaySalary();
+    if (from == null) throw bad("Choose the date the new salary starts from");
+    if (hour == null || hour.isNaN() || hour <= 0) throw bad("Enter the new per-hour salary");
+    if (hour > 100_000) throw bad("The per-hour salary is too large");
+    if (perDay != null && (perDay.isNaN() || perDay < 0 || perDay > 10_000_000)) {
+      throw bad("The per-day salary is not valid");
+    }
+    String reason = trim(in.getReason());
+    if (reason != null && reason.length() > 255) throw bad("The reason is too long");
+
+    LocalDate today = WorkDay.today();
+    if (!from.isAfter(StaffSalaryRateEntity.OPENING)) throw bad("That start date is too far back");
+    if (from.isAfter(today.plusDays(366))) throw bad("The start date can't be more than a year ahead");
+    if (e.getJoiningDate() != null && from.isBefore(e.getJoiningDate())) {
+      throw bad("The start date can't be before the joining date (" + dmy(e.getJoiningDate()) + ")");
+    }
+    LocalDate lastPaid = lastPaidTo(empCode);
+    if (lastPaid != null && !from.isAfter(lastPaid)) {
+      throw new ResponseStatusException(
+          HttpStatus.CONFLICT,
+          "Salary is already paid up to "
+              + dmy(lastPaid)
+              + ". The new salary can start from "
+              + dmy(lastPaid.plusDays(1))
+              + " at the earliest");
+    }
+
+    List<StaffSalaryRateEntity> history = history(e);
+    if (!history.isEmpty()) {
+      StaffSalaryRateEntity latest = history.get(history.size() - 1);
+      if (latest.getEffectiveFrom().equals(from)) {
+        throw bad("A salary starting " + dmy(from) + " already exists. Remove it first if it is wrong");
+      }
+      if (latest.getEffectiveFrom().isAfter(from)) {
+        throw bad(
+            "A later salary change starting "
+                + dmy(latest.getEffectiveFrom())
+                + " already exists. Remove it first");
+      }
+      boolean sameDay =
+          perDay == null
+              ? latest.getPerDaySalary() == null
+              : latest.getPerDaySalary() != null && Math.abs(latest.getPerDaySalary() - perDay) < 0.005;
+      if (Math.abs(latest.getPerHourSalary() - hour) < 0.005 && sameDay) {
+        throw bad("Nothing has changed from the current salary");
+      }
+    }
+
+    StaffSalaryRateEntity row = new StaffSalaryRateEntity();
+    row.setEmpCode(empCode);
+    row.setEffectiveFrom(from);
+    row.setPerHourSalary(hour);
+    row.setPerDaySalary(perDay);
+    row.setReason(reason);
+    row.setCreatedBy(currentUser());
+    history.add(salaryRates.save(row));
+
+    // First salary ever: the balance starts counting from the date it starts.
+    if (e.getBalanceFrom() == null) e.setBalanceFrom(from);
+    mirrorSalary(e, history);
+    employees.save(e);
+    return toHistory(e, history);
+  }
+
+  /** Only a change that has not been paid yet; kept in the table, marked deleted. */
+  public void deleteSalaryRate(Long id) {
+    StaffSalaryRateEntity row =
+        salaryRates
+            .findById(id)
+            .filter(r -> !r.isDeleted())
+            .orElseThrow(
+                () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Salary change not found"));
+    AttendanceEmployeeEntity e = employee(row.getEmpCode());
+    if (row.isOpening()) throw bad("The opening salary can't be removed");
+    LocalDate lastPaid = lastPaidTo(row.getEmpCode());
+    if (lastPaid != null && !row.getEffectiveFrom().isAfter(lastPaid)) {
+      throw new ResponseStatusException(
+          HttpStatus.CONFLICT,
+          "This salary has already been paid (up to " + dmy(lastPaid) + ") and can't be removed");
+    }
+    row.setDeleted(true);
+    row.setDeletedBy(currentUser());
+    row.setDeletedAt(LocalDateTime.now());
+    salaryRates.save(row);
+    List<StaffSalaryRateEntity> history =
+        salaryRates.findByEmpCodeAndDeletedFalseOrderByEffectiveFromAsc(row.getEmpCode()).stream()
+            .filter(r -> !r.getId().equals(id))
+            .toList();
+    mirrorSalary(e, history);
+    employees.save(e);
+  }
+
+  /** Keep the profile's copy at the salary in force today (or the first one, if none has started). */
+  private static void mirrorSalary(AttendanceEmployeeEntity e, List<StaffSalaryRateEntity> history) {
+    if (history.isEmpty()) return;
+    List<RateStep> steps = StaffLedger.steps(e, history);
+    RateStep now = StaffLedger.current(steps, WorkDay.today());
+    if (now.from() == null) now = steps.get(0);
+    e.setPerHourSalary(now.perHour());
+    e.setPerDaySalary(now.perDay());
+  }
+
+  private SalaryRateHistory toHistory(AttendanceEmployeeEntity e, List<StaffSalaryRateEntity> rows) {
+    LocalDate today = WorkDay.today();
+    LocalDate lastPaid = lastPaidTo(e.getEmpCode());
+    RateStep now = StaffLedger.current(StaffLedger.steps(e, rows), today);
+    List<SalaryRate> out =
+        rows.stream()
+            .filter(r -> !r.isDeleted())
+            .sorted(Comparator.comparing(StaffSalaryRateEntity::getEffectiveFrom).reversed())
+            .map(
+                r ->
+                    new SalaryRate()
+                        .id(r.getId())
+                        .effectiveFrom(r.getEffectiveFrom())
+                        .perHourSalary(r.getPerHourSalary())
+                        .perDaySalary(r.getPerDaySalary())
+                        .reason(r.getReason())
+                        .createdBy(r.getCreatedBy())
+                        .createdAt(r.getCreatedAt() == null ? null : r.getCreatedAt().toString())
+                        .opening(r.isOpening())
+                        .upcoming(r.getEffectiveFrom().isAfter(today))
+                        .locked(
+                            r.isOpening()
+                                || (lastPaid != null && !r.getEffectiveFrom().isAfter(lastPaid))))
+            .toList();
+    return new SalaryRateHistory()
+        .empCode(e.getEmpCode())
+        .name(e.getFullName())
+        .rates(out)
+        .currentPerHourSalary(now.perHour() > 0 ? now.perHour() : null)
+        .currentPerDaySalary(now.perDay())
+        .lastPaidTo(lastPaid)
+        .earliestEffectiveFrom(lastPaid != null ? lastPaid.plusDays(1) : e.getJoiningDate());
+  }
+
+  private static String currentUser() {
+    Authentication a = SecurityContextHolder.getContext().getAuthentication();
+    return a == null || a.getName() == null ? "unknown" : a.getName();
+  }
+
+  private static String dmy(LocalDate d) {
+    return d.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH));
   }
 
   private StaffProfile toProfile(AttendanceEmployeeEntity e) {
@@ -385,8 +612,8 @@ public class StaffService {
         .reference(e.getReference())
         .joiningDate(e.getJoiningDate())
         .department(toDepartment(d))
-        .perDaySalary(e.getPerDaySalary())
-        .perHourSalary(e.getPerHourSalary())
+        .perDaySalary(l.rates.stepOn(today).perDay())
+        .perHourSalary(l.rates.perHour() > 0 ? l.rates.perHour() : null)
         .payMode(payMode(e))
         .openingBalance(e.getOpeningBalance())
         .openingLoan(e.getOpeningLoan())
@@ -566,6 +793,7 @@ public class StaffService {
 
     StaffDepartmentEntity d = e.getStaffDepartment();
     StaffDayCalculator.Rates r = l.rates;
+    RateStep slipRate = r.stepOn(to.isAfter(l.today) ? l.today : to);
     return new SalaryStatement()
         .empCode(e.getEmpCode())
         .name(e.getFullName())
@@ -574,8 +802,9 @@ public class StaffService {
         .timing(timing(d))
         .joiningDate(e.getJoiningDate())
         .payMode(payMode(e))
-        .perHourSalary(r.salarySet() ? round2(r.perHour()) : null)
-        .perDaySalary(e.getPerDaySalary())
+        // the salary in force at the end of the period, which is what the slip is headed with
+        .perHourSalary(slipRate.perHour() > 0 ? round2(slipRate.perHour()) : null)
+        .perDaySalary(slipRate.perDay())
         .standardMinutes(d == null ? null : d.standardMinutes())
         .salarySet(r.salarySet())
         .periodFrom(from)
@@ -639,7 +868,6 @@ public class StaffService {
     LocalDate from = in.getPeriodFrom();
     LocalDate to = in.getPeriodTo();
     checkRange(from, to);
-    if (!e.isSalarySet()) throw bad("Set the per-hour salary first");
     if (in.getPaymentMode() == null) throw bad("Choose how the salary was paid");
     double paid = nz(in.getPaidAmount());
     double bonus = nz(in.getBonus());
@@ -647,6 +875,7 @@ public class StaffService {
     if (paid < 0 || bonus < 0 || loanDed < 0) throw bad("Amounts can't be negative");
 
     StaffLedger l = ledger(e, min(from, e.getBalanceFrom()), to);
+    if (!l.rates.salarySet()) throw bad("Set the per-hour salary first");
     StaffSalaryPaymentEntity clash =
         l.payments.stream()
             .filter(p -> !p.getPeriodFrom().isAfter(to) && !p.getPeriodTo().isBefore(from))
@@ -1109,7 +1338,11 @@ public class StaffService {
     Map<String, List<StaffSalaryPaymentEntity>> payMap = new HashMap<>();
     Map<String, List<StaffUpadEntity>> upadMap = new HashMap<>();
     Map<String, List<StaffBonusJamaEntity>> bonusMap = new HashMap<>();
+    Map<String, List<StaffSalaryRateEntity>> rateMap = new HashMap<>();
     if (!codes.isEmpty()) {
+      for (StaffSalaryRateEntity r : salaryRates.findByEmpCodeInAndDeletedFalse(codes)) {
+        rateMap.computeIfAbsent(r.getEmpCode(), k -> new ArrayList<>()).add(r);
+      }
       List<AttendancePunchEntity> rows =
           codes.size() == 1
               ? punches.findByEmpCodeAndPunchTimeBetweenOrderByPunchTimeAsc(
@@ -1150,7 +1383,8 @@ public class StaffService {
               adjMap.get(c),
               payMap.get(c),
               upadMap.get(c),
-              bonusMap.get(c)));
+              bonusMap.get(c),
+              rateMap.get(c)));
     }
     return out;
   }

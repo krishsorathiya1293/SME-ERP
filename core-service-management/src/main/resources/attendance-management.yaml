@@ -616,6 +616,51 @@ paths:
         '204':
           description: Deleted
 
+  /api/v1/staff/employees/{empCode}/salary-rates:
+    get:
+      operationId: getSalaryRates
+      tags: [ Staff ]
+      summary: A worker's salary history and the earliest date a new salary can start
+      parameters:
+        - $ref: '#/components/parameters/empCodePathParam'
+      responses:
+        '200':
+          description: Salary history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SalaryRateHistory'
+    post:
+      operationId: createSalaryRate
+      tags: [ Staff ]
+      summary: Change the salary from a chosen date (never a date that is already paid)
+      parameters:
+        - $ref: '#/components/parameters/empCodePathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SalaryRateInput'
+      responses:
+        '200':
+          description: Salary history after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SalaryRateHistory'
+
+  /api/v1/staff/salary-rates/{id}:
+    delete:
+      operationId: deleteSalaryRate
+      tags: [ Staff ]
+      summary: Remove a salary change that has not been paid yet
+      parameters:
+        - $ref: '#/components/parameters/idPathParam'
+      responses:
+        '204':
+          description: Removed
+
   /api/v1/staff/employees/{empCode}/bonus-jama:
     get:
       operationId: getBonusJama
@@ -1525,6 +1570,81 @@ components:
           $ref: '#/components/schemas/PaymentMode'
         note:
           type: string
+
+    SalaryRateInput:
+      type: object
+      required: [ effectiveFrom, perHourSalary ]
+      properties:
+        effectiveFrom:
+          type: string
+          format: date
+          description: First day paid at the new salary. Must be after the last paid period.
+        perHourSalary:
+          type: number
+          format: double
+        perDaySalary:
+          type: number
+          format: double
+        reason:
+          type: string
+
+    SalaryRate:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        effectiveFrom:
+          type: string
+          format: date
+        perHourSalary:
+          type: number
+          format: double
+        perDaySalary:
+          type: number
+          format: double
+        reason:
+          type: string
+        createdBy:
+          type: string
+        createdAt:
+          type: string
+        opening:
+          type: boolean
+          description: The salary the worker started on (covers every day before the first change)
+        upcoming:
+          type: boolean
+          description: Starts on a future date
+        locked:
+          type: boolean
+          description: Already paid, or the opening salary - cannot be removed
+
+    SalaryRateHistory:
+      type: object
+      properties:
+        empCode:
+          type: string
+        name:
+          type: string
+        rates:
+          type: array
+          description: Newest first
+          items:
+            $ref: '#/components/schemas/SalaryRate'
+        currentPerHourSalary:
+          type: number
+          format: double
+        currentPerDaySalary:
+          type: number
+          format: double
+        lastPaidTo:
+          type: string
+          format: date
+          description: Last day of the latest paid period, if any
+        earliestEffectiveFrom:
+          type: string
+          format: date
+          description: The earliest date a new salary may start from (day after lastPaidTo)
 
     BonusJamaType:
       type: string
