@@ -165,7 +165,7 @@ public class JobWorkServiceImpl
     all.addAll(more);
     if (all.isEmpty()) return;
     jobWorkRepository.flush();
-    stockEntryService.settleDispatches(all, false, null);
+    stockEntryService.settleDispatches(all, null);
   }
 
   @Override
