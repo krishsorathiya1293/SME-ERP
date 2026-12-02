@@ -51,15 +51,15 @@ public class OrderDispatchServiceImpl
 
   /**
    * Redeclared to make it transactional (the class-level annotation does not reach a method
-   * inherited from the base service): a dispatch now takes its pieces out of stock, and is refused
-   * when there is not enough, so the dispatch and its stock change commit or fail as one.
+   * inherited from the base service): a dispatch's available stock movement and shortfall are
+   * saved atomically with the dispatch.
    */
   @Override
   @Transactional
   public CreateResult<OrderDispatch> save(Long itemId, NewOrderDispatch request) {
     CreateResult<OrderDispatch> result = super.save(itemId, request);
     orderDispatchRepository.flush();
-    stockEntryService.settleDispatches(List.of(itemId), true, null);
+    stockEntryService.settleDispatches(List.of(itemId), null);
     return result;
   }
 
@@ -69,7 +69,7 @@ public class OrderDispatchServiceImpl
   public OrderDispatch update(Long itemId, Long id, NewOrderDispatch request) {
     OrderDispatch result = super.update(itemId, id, request);
     orderDispatchRepository.flush();
-    stockEntryService.settleDispatches(List.of(itemId), true, null);
+    stockEntryService.settleDispatches(List.of(itemId), null);
     return result;
   }
 
@@ -124,7 +124,7 @@ public class OrderDispatchServiceImpl
     orderItemRepository.save(orderItem);
     orderDispatchRepository.flush();
     // Job work on the line may now cover less of what is left, so the rest settles up.
-    stockEntryService.settleDispatches(List.of(orderItem.getId()), false, null);
+    stockEntryService.settleDispatches(List.of(orderItem.getId()), null);
     clientOrderFulfillmentService.syncByOrderItem(orderItem);
   }
 

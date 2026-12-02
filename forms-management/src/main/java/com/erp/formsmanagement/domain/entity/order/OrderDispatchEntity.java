@@ -42,6 +42,9 @@ public class OrderDispatchEntity extends AuditInfo {
    */
   private Double stockKg;
 
+  /** Kg of this dispatch that exceeded the counted stock available when it was recorded. */
+  private Double stockShortfallKg;
+
   @Override
   public boolean equals(Object o) {
     if (this == o) return true;

@@ -58,12 +58,12 @@ import org.springframework.web.server.ResponseStatusException;
  * it puts the kg back (JW_BACK). A size with no stock row at all is not tracked: nothing is checked
  * and nothing is taken.
  *
- * <p>By dispatch: pieces sent to the customer leave the same stock as kg (pcs x weight per pc),
- * and a dispatch is refused when the size has less. Only the part a job work on the same order
- * line has not already taken out counts: 1000 pcs sent to the plater and 1200 dispatched takes
- * 200 more, never the whole 1200 again. What each dispatch took is kept on it (DISPATCH out,
- * DISP_BACK in). A dispatch dated before stock was entered (10 Nov 2026), or before its size's
- * last recount, was already outside the stock that was counted and takes nothing.
+ * <p>By dispatch: pieces sent to the customer use the same stock as kg (pcs x weight per pc),
+ * after crediting what job work on that order line already took. Dispatches are always recorded;
+ * stock goes down only as far as the counted amount available, and any excess is tracked separately
+ * so edits and deletes can adjust it safely. A dispatch dated before stock was entered (10 Nov
+ * 2026), or before its size's last recount, was already outside the stock that was counted and
+ * takes nothing.
  */
 @Service
 @Transactional
@@ -530,7 +530,7 @@ public class StockEntryService {
       }
     }
     dispatches.flush();
-    settleDispatches(lines, false, LocalDate.now(IST));
+    settleDispatches(lines, LocalDate.now(IST));
     return new LinkedHashSet<>(lines).size();
   }
 
@@ -538,6 +538,7 @@ public class StockEntryService {
   public void dispatchDeleted(OrderDispatchEntity d) {
     double held = orZero(d.getStockKg());
     d.setStockKg(null);
+    d.setStockShortfallKg(null);
     OrderItemEntity line = d.getOrderItem();
     if (held <= EPS || line == null || line.getItemSize() == null) return;
     ItemEntity item = locked(line.getItemSize().getId()).orElse(null);
@@ -548,23 +549,20 @@ public class StockEntryService {
 
   /**
    * Brings what the dispatches of these order lines hold out of stock in line with what they owe,
-   * moving only the difference. Call it once the dispatch or job work change has been flushed.
-   *
-   * <p>{@code strict}: a dispatch being saved, refused when the size has less than the extra it
-   * needs. Otherwise (a job work changed under a dispatch, the backfill) the goods have already
-   * physically left, so the stock is taken down to zero rather than refused.
+   * moving only the difference. Any quantity over available stock is recorded as an unstocked
+   * dispatch shortfall, so the physical stock balance never goes below zero.
    *
    * <p>{@code date} is the history date of the movement; null = the dispatch's own date when
    * taking out, today when giving back.
    */
-  public void settleDispatches(Collection<Long> orderItemIds, boolean strict, LocalDate date) {
+  public void settleDispatches(Collection<Long> orderItemIds, LocalDate date) {
     if (orderItemIds == null) return;
     for (Long id : new LinkedHashSet<>(orderItemIds)) {
-      if (id != null) settleLine(id, strict, date);
+      if (id != null) settleLine(id, date);
     }
   }
 
-  private void settleLine(Long orderItemId, boolean strict, LocalDate date) {
+  private void settleLine(Long orderItemId, LocalDate date) {
     OrderItemEntity line = orderItems.findById(orderItemId).orElse(null);
     if (line == null || line.getItemSize() == null) return;
     Long sizeId = line.getItemSize().getId();
@@ -578,51 +576,54 @@ public class StockEntryService {
     double all = 0;
     double untracked = 0;
     double held = 0;
+    double shortfall = 0;
     for (OrderDispatchEntity r : rows) {
       double kg = Math.max(0, orZero(r.getDispatchPcs())) * wpc;
       all += kg;
       if (r.getStockKg() == null) untracked += kg;
       else held += r.getStockKg();
+      shortfall += orZero(r.getStockShortfallKg());
     }
     double covered = coveredByJobWork(orderItemId, sizeId);
     // Dispatches that do not draw are the older ones, so job work is counted against them first.
     double owed = Math.max(0, all - covered) - Math.max(0, untracked - covered);
-    double more = owed - held;
+    double more = owed - held - shortfall;
     if (Math.abs(more) < EPS) return;
 
     if (more > 0) {
-      double have = orZero(item.getItemKg());
-      if (strict && more > have + EPS) {
-        throw bad(
-            "Not enough stock. Only "
-                + kg(have)
-                + " kg ("
-                + whole(item.getTotalPc())
-                + " pcs) in stock, cannot dispatch "
-                + kg(more)
-                + " kg ("
-                + whole(pcs(more, wpc))
-                + " pcs) more.");
-      }
+      double have = Math.max(0, orZero(item.getItemKg()));
+      double taken = Math.min(more, have);
+      double unstocked = more - taken;
       // The latest dispatch that draws carries the extra.
       OrderDispatchEntity last = null;
       for (OrderDispatchEntity r : rows) if (r.getStockKg() != null) last = r;
-      last.setStockKg(orZero(last.getStockKg()) + more);
-      move(item, -more, 0);
+      last.setStockKg(orZero(last.getStockKg()) + taken);
+      last.setStockShortfallKg(orZero(last.getStockShortfallKg()) + unstocked);
+      if (taken > EPS) move(item, -taken, 0);
       LocalDate on = date != null ? date : last.getDispatchDate();
-      record(item, DISPATCH, more, 0, null, "Dispatched" + order(line), on);
+      if (taken > EPS) record(item, DISPATCH, taken, 0, null, "Dispatched" + order(line), on);
     } else {
       double back = -more;
       double left = back;
+      double stockBack = 0;
       for (int i = rows.size() - 1; i >= 0 && left > EPS; i--) {
         OrderDispatchEntity r = rows.get(i);
+        double shortTake = Math.min(orZero(r.getStockShortfallKg()), left);
+        if (shortTake > 0) {
+          r.setStockShortfallKg(tidy(orZero(r.getStockShortfallKg()) - shortTake));
+          left -= shortTake;
+        }
+        if (left <= EPS) continue;
         if (r.getStockKg() == null || r.getStockKg() <= 0) continue;
         double take = Math.min(r.getStockKg(), left);
         r.setStockKg(tidy(r.getStockKg() - take));
         left -= take;
+        stockBack += take;
       }
-      move(item, back, 0);
-      record(item, DISP_BACK, back, 0, null, "Dispatch changed" + order(line), date);
+      if (stockBack > EPS) {
+        move(item, stockBack, 0);
+        record(item, DISP_BACK, stockBack, 0, null, "Dispatch changed" + order(line), date);
+      }
     }
     dispatches.saveAll(rows);
   }
