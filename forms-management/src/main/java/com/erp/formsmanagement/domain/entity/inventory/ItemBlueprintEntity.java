@@ -14,6 +14,7 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
 import java.util.List;
+import java.util.stream.Collectors;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -38,6 +39,14 @@ public class ItemBlueprintEntity extends AuditInfo {
 
   @OneToMany(mappedBy = "item", cascade = CascadeType.ALL, orphanRemoval = true)
   private List<ItemBlueprintDataEntity> sizes;
+
+  /** Active sizes only for catalog/API mapping; JPA continues to persist the full relationship. */
+  public List<ItemBlueprintDataEntity> getSizes() {
+    if (sizes == null) return null;
+    return sizes.stream()
+        .filter(size -> !size.isRemovedFromMaster())
+        .collect(Collectors.toList());
+  }
 
   @Override
   public boolean equals(Object o) {
