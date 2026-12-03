@@ -56,7 +56,7 @@ public class ItemBlueprintDataServiceImpl
   public Size getById(Long itemId, Long sizeId) {
     return itemBlueprintDataRepository
         .findById(sizeId)
-        .filter(e -> e.getItem().getId().equals(itemId))
+        .filter(e -> e.getItem().getId().equals(itemId) && !e.isRemovedFromMaster())
         .map(e -> mapper().toDomain(e))
         .orElseThrow(
             () ->
@@ -70,6 +70,7 @@ public class ItemBlueprintDataServiceImpl
     ItemBlueprintDataEntity entity =
         itemBlueprintDataRepository
             .findById(sizeId)
+            .filter(e -> !e.isRemovedFromMaster())
             .orElseThrow(() -> new EntityNotFoundException("Size not found with id: " + sizeId));
 
     String color = request.getHighlightColor() == null ? null : request.getHighlightColor().getValue();
@@ -96,7 +97,8 @@ public class ItemBlueprintDataServiceImpl
                 () ->
                     new EntityNotFoundException(
                         "Size not found with id: " + sizeId + " for item: " + itemId));
-    itemBlueprintDataRepository.delete(entity);
+    entity.setRemovedFromMaster(true);
+    entity.setInventory(null);
   }
 
   @Override
@@ -104,16 +106,17 @@ public class ItemBlueprintDataServiceImpl
     Specification<ItemBlueprintDataEntity> spec =
         (root, q, cb) -> {
           var itemPredicate = cb.equal(root.get("item").get("id"), itemId);
+          var activePredicate = cb.isFalse(root.get("removedFromMaster"));
           String search = query.search().orElse(null);
           if (search == null || search.isBlank()) {
-            return itemPredicate;
+            return cb.and(itemPredicate, activePredicate);
           }
           String pattern = "%" + search.toLowerCase() + "%";
           var searchPredicate =
               cb.or(
                   cb.like(cb.lower(root.get("sizeInInch")), pattern),
                   cb.like(cb.lower(root.get("sizeInMm")), pattern));
-          return cb.and(itemPredicate, searchPredicate);
+          return cb.and(itemPredicate, activePredicate, searchPredicate);
         };
     return itemBlueprintDataRepository.findAll(spec).stream().map(e -> mapper().toDomain(e)).toList();
   }

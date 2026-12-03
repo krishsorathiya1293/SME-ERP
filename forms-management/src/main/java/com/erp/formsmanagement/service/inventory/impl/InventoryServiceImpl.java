@@ -104,6 +104,7 @@ public class InventoryServiceImpl
                     new EntityNotFoundException(
                         "Inventory not found with id: " + id + " for item id: " + itemId));
     ItemBlueprintDataEntity size = entity.getSize();
+    size.setRemovedFromMaster(true);
     size.setInventory(null);
   }
 

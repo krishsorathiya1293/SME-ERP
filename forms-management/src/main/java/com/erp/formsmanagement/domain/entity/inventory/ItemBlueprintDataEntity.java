@@ -45,12 +45,19 @@ public class ItemBlueprintDataEntity extends AuditInfo {
 
   private String highlightNote;
 
+  /** Hidden from stock master and item pickers after removal; retained for historical references. */
+  private boolean removedFromMaster;
+
   @ManyToOne(fetch = FetchType.LAZY, optional = false)
   @JoinColumn(name = "item_name_inventory_id", nullable = false)
   private ItemBlueprintEntity item;
 
   @OneToOne(mappedBy = "size", cascade = CascadeType.ALL, orphanRemoval = true)
   private InventoryEntity inventory;
+
+  public boolean isRemovedFromMaster() {
+    return removedFromMaster;
+  }
 
   @Override
   public boolean equals(Object o) {
