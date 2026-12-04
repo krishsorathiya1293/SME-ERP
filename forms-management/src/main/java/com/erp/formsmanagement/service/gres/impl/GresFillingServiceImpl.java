@@ -70,17 +70,21 @@ public class GresFillingServiceImpl
   }
 
   /**
-   * Assigns a monthly-reset Ch. No. per the client's Excel spec ("001" that starts at 1 each
-   * calendar month). We keep the pair (year-month, serial) unique in the DB, and set the display
-   * chitthiNo to the zero-padded serial for convenience.
+   * Assigns a yearly-reset Ch. No. starting at "001" for the first job in each calendar year.
+   * Existing monthly numbers are retained; new yearly serials continue after the highest number
+   * already used in that year.
    */
   private void assignChitthiNo(GresFillingEntity entity) {
     LocalDate date = entity.getChitthiDate() != null ? entity.getChitthiDate() : LocalDate.now();
     String yearMonth = String.format("%04d-%02d", date.getYear(), date.getMonthValue());
-    Integer max = gresFillingRepository.findMaxChNoSerialForYearMonth(yearMonth);
+    LocalDate yearStart = LocalDate.of(date.getYear(), 1, 1);
+    LocalDate nextYearStart = yearStart.plusYears(1);
+    Integer max = gresFillingRepository.findMaxChNoSerialForYear(yearStart, nextYearStart);
     int next = (max == null ? 0 : max) + 1;
     entity.setChNoYearMonth(yearMonth);
+    entity.setChNoYear(date.getYear());
     entity.setChNoSerial(next);
+    entity.setChNoYearlySerial(next);
     entity.setChitthiNo(String.format("%03d", next));
   }
 

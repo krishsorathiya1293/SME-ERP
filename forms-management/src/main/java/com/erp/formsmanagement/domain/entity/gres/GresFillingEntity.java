@@ -45,9 +45,11 @@ public class GresFillingEntity extends AuditInfo {
   private LocalDate chitthiDate;
   private String orderTime;
 
-  // Monthly-reset serial: display is String.format("%03d", chNoSerial), scoped to chNoYearMonth.
+  // Yearly-reset serial: display is String.format("%03d", chNoSerial), scoped to chNoYear.
   private Integer chNoSerial;
   private String chNoYearMonth; // "YYYY-MM"
+  private Integer chNoYear;
+  private Integer chNoYearlySerial;
 
   @Enumerated(EnumType.STRING)
   private GresFillingStatus status;

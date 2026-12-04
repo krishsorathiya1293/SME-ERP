@@ -28,6 +28,10 @@ public interface GresFillingRepository extends CoreRepository<GresFillingEntity,
   List<GresFillingEntity> findByPartyIdAndChitthiDateBetweenOrderByChitthiDateAsc(
       Long partyId, java.time.LocalDate startDate, java.time.LocalDate endDate);
 
-  @Query("SELECT MAX(g.chNoSerial) FROM GresFillingEntity g WHERE g.chNoYearMonth = :yearMonth")
-  Integer findMaxChNoSerialForYearMonth(@Param("yearMonth") String yearMonth);
+  @Query(
+      "SELECT MAX(COALESCE(g.chNoYearlySerial, g.chNoSerial)) FROM GresFillingEntity g "
+          + "WHERE g.chitthiDate >= :yearStart AND g.chitthiDate < :nextYearStart")
+  Integer findMaxChNoSerialForYear(
+      @Param("yearStart") java.time.LocalDate yearStart,
+      @Param("nextYearStart") java.time.LocalDate nextYearStart);
 }
