@@ -141,7 +141,15 @@ public class ClientPortalServiceImpl implements ClientPortalService {
   @Override
   @Transactional(readOnly = true)
   public List<CatalogItem> getMyCatalog() {
-    Long partyId = currentClientProvider.getActivePartyId();
+    return getCatalogForParty(currentClientProvider.getActivePartyId(), false);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public List<CatalogItem> getCatalogForParty(Long partyId, boolean allItems) {
+    if (!partyRepository.existsById(partyId)) {
+      throw new EntityNotFoundException("Party not found with id: " + partyId);
+    }
 
     // A client_inventory row exists only for the specific sizes the admin has assigned/sells to this
     // client, and it carries that client's own packing (pcs/box, pcs/carton) from the client
@@ -152,12 +160,12 @@ public class ClientPortalServiceImpl implements ClientPortalService {
         clientInventoryRepository.findByParty_Id(partyId).stream()
             .collect(Collectors.toMap(ci -> ci.getSize().getId(), ci -> ci, (a, b) -> a));
 
-    if (clientPackingBySizeId.isEmpty()) {
-      return itemBlueprintRepository.findAll().stream().map(item -> toCatalogItem(item, null)).toList();
-    }
+    // Everything is shown either because nothing is set up for the party, or because the office
+    // asked for the lot. The party's own packing still applies to any size it does have a row for.
+    boolean restrict = !allItems && !clientPackingBySizeId.isEmpty();
 
     return itemBlueprintRepository.findAll().stream()
-        .map(item -> toCatalogItem(item, clientPackingBySizeId))
+        .map(item -> toCatalogItem(item, clientPackingBySizeId, restrict))
         .filter(catalogItem -> !catalogItem.getSizes().isEmpty())
         .toList();
   }
@@ -243,18 +251,20 @@ public class ClientPortalServiceImpl implements ClientPortalService {
 
   private CatalogItem toCatalogItem(
       com.erp.formsmanagement.domain.entity.inventory.ItemBlueprintEntity item,
-      Map<Long, ClientInventoryEntity> clientPackingBySizeId) {
+      Map<Long, ClientInventoryEntity> clientPackingBySizeId,
+      boolean restrict) {
     var sizes =
         item.getSizes() == null
             ? List.<CatalogItemSize>of()
             : item.getSizes().stream()
-                .filter(s -> clientPackingBySizeId == null || clientPackingBySizeId.containsKey(s.getId()))
+                .filter(s -> !restrict || clientPackingBySizeId.containsKey(s.getId()))
                 .map(
                     s -> {
                       var cs = new CatalogItemSize()
                             .id(s.getId())
                             .sizeInInch(s.getSizeInInch())
-                            .sizeInMm(s.getSizeInMm());
+                            .sizeInMm(s.getSizeInMm())
+                            .dozenWeight(s.getDozenWeight());
                       applyPacking(cs, s, clientPackingBySizeId);
                       return cs;
                     })
@@ -269,10 +279,10 @@ public class ClientPortalServiceImpl implements ClientPortalService {
   }
 
   /**
-   * Sets the box/carton packing for a catalog size. For a client-specific catalog the packing comes
-   * from that client's client_inventory row (the client management sheet); a blank client cell falls
-   * back to the stock-master inventory so the Box/Carton unit is not lost. For the full catalog
-   * (clientPackingBySizeId == null) the stock-master packing is used.
+   * Sets the box/carton packing for a catalog size. The packing comes from the client's own
+   * client_inventory row (the client management sheet) when it has one for the size; a blank client
+   * cell, or no row at all, falls back to the stock-master inventory so the Box/Carton unit is not
+   * lost.
    */
   private void applyPacking(
       CatalogItemSize cs,
@@ -280,16 +290,13 @@ public class ClientPortalServiceImpl implements ClientPortalService {
       Map<Long, ClientInventoryEntity> clientPackingBySizeId) {
     var base = size.getInventory();
     Integer basePcsPerBox = base == null ? null : base.getPcsPerBox();
+    Integer baseBoxPerCarton = base == null ? null : base.getBoxPerCarton();
     Integer basePcsPerCarton = base == null ? null : base.getPcsPerCarton();
-
-    if (clientPackingBySizeId == null) {
-      cs.pcsPerBox(basePcsPerBox);
-      cs.pcsPerCarton(basePcsPerCarton);
-      return;
-    }
 
     ClientInventoryEntity ci = clientPackingBySizeId.get(size.getId());
     cs.pcsPerBox(ci != null && ci.getPcsPerBox() != null ? ci.getPcsPerBox() : basePcsPerBox);
+    cs.boxPerCarton(
+        ci != null && ci.getBoxPerCarton() != null ? ci.getBoxPerCarton() : baseBoxPerCarton);
     cs.pcsPerCarton(
         ci != null && ci.getPcsPerCarton() != null ? ci.getPcsPerCarton() : basePcsPerCarton);
   }

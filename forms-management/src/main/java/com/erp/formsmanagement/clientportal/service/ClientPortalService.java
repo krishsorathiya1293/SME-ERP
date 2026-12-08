@@ -30,6 +30,13 @@ public interface ClientPortalService {
 
   List<CatalogItem> getMyCatalog();
 
+  /**
+   * The catalog a given party sees. With {@code allItems} false this is exactly what the party's
+   * own login is shown; with it true every item is returned, still with the party's own packing
+   * where it has one. Used by the office to place an order for a party from the card view.
+   */
+  List<CatalogItem> getCatalogForParty(Long partyId, boolean allItems);
+
   OrderRequest submitOrderRequest(NewOrderRequest request);
 
   PaginatedResultOrderRequest getMyOrderRequests(

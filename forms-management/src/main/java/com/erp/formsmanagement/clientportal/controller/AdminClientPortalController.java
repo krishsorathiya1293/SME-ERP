@@ -1,6 +1,7 @@
 package com.erp.formsmanagement.clientportal.controller;
 
 import com.erp.api.clientportalmanagement.AdminClientPortalManagementApi;
+import com.erp.api.clientportalmanagement.model.CatalogItem;
 import com.erp.api.clientportalmanagement.model.ClientCredentials;
 import com.erp.api.clientportalmanagement.model.OrderRequest;
 import com.erp.api.clientportalmanagement.model.OrderRequestStatus;
@@ -8,7 +9,9 @@ import com.erp.api.clientportalmanagement.model.PaginatedResultClientAccount;
 import com.erp.api.clientportalmanagement.model.PaginatedResultOrderRequest;
 import com.erp.api.clientportalmanagement.model.UpdateOrderRequestStatusRequest;
 import com.erp.formsmanagement.clientportal.service.AdminClientPortalService;
+import com.erp.formsmanagement.clientportal.service.ClientPortalService;
 import com.erp.usermanagement.security.roles.Admin;
+import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.ByteArrayResource;
@@ -24,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminClientPortalController implements AdminClientPortalManagementApi {
 
   private final AdminClientPortalService adminClientPortalService;
+  private final ClientPortalService clientPortalService;
 
   @Override
   public ResponseEntity<PaginatedResultClientAccount> getAllClientAccounts(
@@ -49,6 +53,11 @@ public class AdminClientPortalController implements AdminClientPortalManagementA
   @Override
   public ResponseEntity<ClientCredentials> resetClientCredentials(Long partyId) {
     return ResponseEntity.ok(adminClientPortalService.resetClientCredentials(partyId));
+  }
+
+  @Override
+  public ResponseEntity<List<CatalogItem>> getPartyCatalog(Long partyId, Optional<Boolean> allItems) {
+    return ResponseEntity.ok(clientPortalService.getCatalogForParty(partyId, allItems.orElse(false)));
   }
 
   @Override
