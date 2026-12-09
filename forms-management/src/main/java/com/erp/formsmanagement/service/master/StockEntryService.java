@@ -55,8 +55,8 @@ import org.springframework.web.server.ResponseStatusException;
  *
  * <p>By job work: a chitthi sent to the plater takes its net kg out of the same stock (JW_OUT) and
  * is refused when the size has less than that. Editing the chitthi moves the difference, deleting
- * it puts the kg back (JW_BACK). A size with no stock row at all is not tracked: nothing is checked
- * and nothing is taken.
+ * it puts the kg back (JW_BACK). A size with no stock row has zero available stock, so it cannot
+ * be issued to job work until material is recorded in Stock Master.
  *
  * <p>By dispatch: pieces sent to the customer use the same stock as kg (pcs x weight per pc),
  * after crediting what job work on that order line already took. Dispatches are always recorded;
@@ -344,9 +344,13 @@ public class StockEntryService {
   public void jobWorkSent(JobWorkEntity jw) {
     jw.setStockKg(null);
     jw.setStockPeti(null);
-    if (jw.getSize() == null) return;
-    ItemEntity item = locked(jw.getSize().getId()).orElse(null);
-    if (item == null) return; // no stock row for this size: not tracked
+    if (jw.getSize() == null) throw bad("Select a size before sending material to job work");
+    ItemEntity item =
+        locked(jw.getSize().getId())
+            .orElseThrow(
+                () ->
+                    bad(
+                        "No stock is recorded for this size. Add the received material to Stock Master before sending it to job work."));
 
     double send = sentKg(jw);
     double have = item.getItemKg() == null ? 0 : item.getItemKg();
