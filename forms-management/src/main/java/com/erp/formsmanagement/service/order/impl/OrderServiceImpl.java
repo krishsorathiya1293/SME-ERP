@@ -754,12 +754,25 @@ public class OrderServiceImpl
                 () ->
                     new EntityNotFoundException(
                         String.format(Constant.ENTITY_NOT_FOUND, partyId))));
+    if (entity.getOrderItems() != null) {
+      entity.getOrderItems().forEach(this::initializePendingPc);
+    }
   }
 
   @Override
   protected void afterUpdate(OrderEntity entity, Long partyId, NewOrder request) {
-    afterCreate(entity, partyId, request);
+    entity.setParty(
+        partyRepository
+            .findById(partyId)
+            .orElseThrow(
+                () ->
+                    new EntityNotFoundException(
+                        String.format(Constant.ENTITY_NOT_FOUND, partyId))));
     reconcileItems(entity, request);
+  }
+
+  private void initializePendingPc(OrderItemEntity item) {
+    item.setPendingPc(item.getQtyPc());
   }
 
   /**
@@ -810,6 +823,7 @@ public class OrderServiceImpl
       } else {
         OrderItemEntity created = orderItemMapper.toEntity(req);
         created.setOrder(order);
+        initializePendingPc(created);
         toAdd.add(created);
       }
     }

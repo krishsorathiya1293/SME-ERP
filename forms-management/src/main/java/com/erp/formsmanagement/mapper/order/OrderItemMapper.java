@@ -44,6 +44,7 @@ public interface OrderItemMapper extends EntityMapper<OrderItemEntity, NewOrderI
   @Mapping(target = "itemSize", expression = "java(toItemSize(entity))")
   @Mapping(target = "mergedFromItemIds", expression = "java(toMergedFromItemIds(entity))")
   @Mapping(target = "jobWorkSentPc", expression = "java(toJobWorkSentPc(entity))")
+  @Mapping(target = "pendingPc", expression = "java(toPendingPc(entity))")
   OrderItem toDomain(OrderItemEntity entity);
 
   List<OrderItem> toDomainList(List<OrderItemEntity> entities);
@@ -102,6 +103,19 @@ public interface OrderItemMapper extends EntityMapper<OrderItemEntity, NewOrderI
     }
 
     return sent;
+  }
+
+  /**
+   * Uses the stored pending quantity when present, and calculates it for older rows where it was
+   * never initialized. This keeps existing orders displayable without requiring a data migration.
+   */
+  default Double toPendingPc(OrderItemEntity entity) {
+    if (entity.getPendingPc() != null || entity.getQtyPc() == null) {
+      return entity.getPendingPc();
+    }
+
+    double dispatched = entity.getTotalDispatchedPc() == null ? 0d : entity.getTotalDispatchedPc();
+    return Math.max(0d, entity.getQtyPc() - dispatched);
   }
 
   @AfterMapping
